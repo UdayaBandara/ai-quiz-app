@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSession } from "next-auth/react";
 import {
   DIFFICULTIES,
   MAX_QUESTIONS,
@@ -10,15 +11,15 @@ import {
 } from "@/lib/quiz-schema";
 
 /**
- * Phase 2 UI — "Graded in Red Ink", an examination-paper aesthetic.
+ * "Graded in Red Ink" — an examination-paper aesthetic.
  *
- * Same three-stage state machine as Phase 1 (setup -> quiz -> results), now with
- * a distinctive design, keyboard control, a loading sequence, inline errors, and
- * accessible semantics (radiogroup options, aria-live regions, focus rings,
- * reduced-motion support).
+ * Three-stage state machine (setup -> quiz -> results). In Phase 3, signed-in
+ * users get their generated quiz persisted (quizId returned by the API) and
+ * their completed attempt recorded to history when they reach the results.
  */
 
 type Stage = "setup" | "quiz" | "results";
+type SaveState = "idle" | "saving" | "saved" | "error";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"] as const;
 
@@ -40,6 +41,7 @@ function gradeFor(pct: number): { letter: string; remark: string } {
 }
 
 export default function Home() {
+  const { status } = useSession();
   const [stage, setStage] = useState<Stage>("setup");
 
   // setup
@@ -52,8 +54,13 @@ export default function Home() {
 
   // quiz
   const [quiz, setQuiz] = useState<Quiz | null>(null);
+  const [quizId, setQuizId] = useState<string | null>(null);
   const [current, setCurrent] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
+
+  // history persistence
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const savedFor = useRef<string | null>(null);
 
   // cycle the loading lines for a touch of life
   useEffect(() => {
@@ -87,8 +94,11 @@ export default function Home() {
         if (!res.ok) throw new Error(data?.error ?? "Failed to set the paper.");
         const generated = data.quiz as Quiz;
         setQuiz(generated);
+        setQuizId(typeof data.quizId === "string" ? data.quizId : null);
         setAnswers(new Array(generated.questions.length).fill(null));
         setCurrent(0);
+        setSaveState("idle");
+        savedFor.current = null;
         setStage("quiz");
       } catch (err) {
         setError(err instanceof Error ? err.message : "Something went wrong.");
@@ -127,9 +137,7 @@ export default function Home() {
     function onKey(e: KeyboardEvent) {
       const optionCount = quiz!.questions[current].options.length;
       const key = e.key.toLowerCase();
-      const letterIdx = OPTION_LETTERS.findIndex(
-        (l) => l.toLowerCase() === key,
-      );
+      const letterIdx = OPTION_LETTERS.findIndex((l) => l.toLowerCase() === key);
       const numIdx = Number(e.key) - 1;
       if (letterIdx >= 0 && letterIdx < optionCount) {
         e.preventDefault();
@@ -149,12 +157,43 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [stage, quiz, current, selectOption, goNext, goPrev]);
 
+  // record the attempt to history once, when a signed-in user reaches results
+  useEffect(() => {
+    if (stage !== "results" || !quiz) return;
+    if (status !== "authenticated" || !quizId) return;
+    if (savedFor.current === quizId) return;
+    savedFor.current = quizId;
+
+    const score = quiz.questions.reduce(
+      (acc, q, i) => acc + (answers[i] === q.correctIndex ? 1 : 0),
+      0,
+    );
+    setSaveState("saving");
+    fetch("/api/attempts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        quizId,
+        subject: quiz.subject,
+        difficulty: quiz.difficulty,
+        answers: answers.map((a) => (a === null ? -1 : a)),
+        score,
+        total: quiz.questions.length,
+      }),
+    })
+      .then((r) => setSaveState(r.ok ? "saved" : "error"))
+      .catch(() => setSaveState("error"));
+  }, [stage, quiz, status, quizId, answers]);
+
   function restart() {
     setStage("setup");
     setQuiz(null);
+    setQuizId(null);
     setAnswers([]);
     setCurrent(0);
     setError(null);
+    setSaveState("idle");
+    savedFor.current = null;
   }
 
   /* ----------------------------- SETUP ----------------------------- */
@@ -168,15 +207,11 @@ export default function Home() {
             <h1 className="font-display text-[clamp(2.5rem,7vw,4.25rem)] font-light leading-[0.98] tracking-tight">
               Set yourself an exam
               <br />
-              on{" "}
-              <span className="italic text-mark">anything.</span>
+              on <span className="italic text-mark">anything.</span>
             </h1>
           </div>
 
-          <div
-            className="mt-10 animate-rise"
-            style={{ animationDelay: "140ms" }}
-          >
+          <div className="mt-10 animate-rise" style={{ animationDelay: "140ms" }}>
             <label
               htmlFor="subject"
               className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft"
@@ -198,7 +233,6 @@ export default function Home() {
             className="mt-10 grid animate-rise gap-8 sm:grid-cols-2"
             style={{ animationDelay: "220ms" }}
           >
-            {/* number of questions */}
             <fieldset>
               <legend className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
                 Questions
@@ -224,7 +258,6 @@ export default function Home() {
               </div>
             </fieldset>
 
-            {/* difficulty */}
             <fieldset>
               <legend className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
                 Difficulty
@@ -271,10 +304,7 @@ export default function Home() {
             </p>
           )}
 
-          <div
-            className="mt-10 animate-rise"
-            style={{ animationDelay: "300ms" }}
-          >
+          <div className="mt-10 animate-rise" style={{ animationDelay: "300ms" }}>
             <button
               type="submit"
               disabled={loading}
@@ -285,6 +315,11 @@ export default function Home() {
                 →
               </span>
             </button>
+            {status === "authenticated" && (
+              <p className="mt-3 font-mono text-[0.7rem] uppercase tracking-[0.15em] text-ink-soft">
+                Your results will be saved to your history.
+              </p>
+            )}
           </div>
         </form>
 
@@ -298,13 +333,11 @@ export default function Home() {
     const q = quiz.questions[current];
     const selected = answers[current];
     const isLast = current === quiz.questions.length - 1;
-    const pct = ((current + (selected !== null ? 1 : 0)) /
-      quiz.questions.length) *
-      100;
+    const pct =
+      ((current + (selected !== null ? 1 : 0)) / quiz.questions.length) * 100;
 
     return (
       <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col px-6 py-10">
-        {/* progress header */}
         <div className="flex items-baseline justify-between font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
           <span className="text-ink">
             Q{String(current + 1).padStart(2, "0")}{" "}
@@ -321,11 +354,7 @@ export default function Home() {
           />
         </div>
 
-        {/* question */}
-        <div
-          key={current}
-          className="ruled mt-12 flex-1 animate-rise"
-        >
+        <div key={current} className="ruled mt-12 flex-1 animate-rise">
           <h2 className="font-display text-[clamp(1.6rem,4.5vw,2.5rem)] font-light leading-tight">
             {q.prompt}
           </h2>
@@ -368,7 +397,6 @@ export default function Home() {
           </div>
         </div>
 
-        {/* footer */}
         <div className="mt-10 flex items-center justify-between">
           <button
             type="button"
@@ -409,7 +437,6 @@ export default function Home() {
 
     return (
       <main className="mx-auto w-full max-w-2xl px-6 py-16">
-        {/* scoreboard */}
         <header className="animate-rise">
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
             Result · {quiz.subject} · {quiz.difficulty}
@@ -423,6 +450,7 @@ export default function Home() {
               <p className="mt-3 font-serif text-lg italic text-ink-soft">
                 {pct}% — {grade.remark.toLowerCase()}.
               </p>
+              <SaveNote status={status} saveState={saveState} />
             </div>
             <Stamp letter={grade.letter} remark={grade.remark} />
           </div>
@@ -430,7 +458,6 @@ export default function Home() {
 
         <hr className="my-10 border-line" />
 
-        {/* marked script */}
         <ol className="flex flex-col gap-10">
           {quiz.questions.map((q, i) => {
             const userAnswer = answers[i];
@@ -522,6 +549,39 @@ function Masthead() {
       </span>
       <span>No. {new Date().getFullYear()}</span>
     </div>
+  );
+}
+
+function SaveNote({
+  status,
+  saveState,
+}: {
+  status: "authenticated" | "loading" | "unauthenticated";
+  saveState: SaveState;
+}) {
+  if (status !== "authenticated") {
+    return (
+      <p className="mt-2 font-mono text-[0.7rem] uppercase tracking-[0.15em] text-ink-soft">
+        Sign in to save your results.
+      </p>
+    );
+  }
+  const label =
+    saveState === "saving"
+      ? "Saving to history…"
+      : saveState === "saved"
+        ? "Saved to your history ✓"
+        : saveState === "error"
+          ? "Couldn’t save to history."
+          : "";
+  if (!label) return null;
+  return (
+    <p
+      aria-live="polite"
+      className="mt-2 font-mono text-[0.7rem] uppercase tracking-[0.15em] text-ink-soft"
+    >
+      {label}
+    </p>
   );
 }
 
