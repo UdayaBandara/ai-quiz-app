@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import {
   DIFFICULTIES,
@@ -51,6 +52,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [loadingLine, setLoadingLine] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [needsUpgrade, setNeedsUpgrade] = useState(false);
 
   // quiz
   const [quiz, setQuiz] = useState<Quiz | null>(null);
@@ -79,6 +81,7 @@ export default function Home() {
     async (e?: React.FormEvent) => {
       e?.preventDefault();
       setError(null);
+      setNeedsUpgrade(false);
       if (!subject.trim()) {
         setError("Name a subject for your exam first.");
         return;
@@ -91,6 +94,7 @@ export default function Home() {
           body: JSON.stringify({ subject: subject.trim(), count, difficulty }),
         });
         const data = await res.json();
+        if (res.status === 402) setNeedsUpgrade(true);
         if (!res.ok) throw new Error(data?.error ?? "Failed to set the paper.");
         const generated = data.quiz as Quiz;
         setQuiz(generated);
@@ -192,6 +196,7 @@ export default function Home() {
     setAnswers([]);
     setCurrent(0);
     setError(null);
+    setNeedsUpgrade(false);
     setSaveState("idle");
     savedFor.current = null;
   }
@@ -296,12 +301,20 @@ export default function Home() {
           </div>
 
           {error && (
-            <p
+            <div
               role="alert"
               className="mt-8 animate-rise border-l-2 border-mark bg-wrong-soft px-4 py-3 font-sans text-sm text-mark-deep"
             >
-              {error}
-            </p>
+              <p>{error}</p>
+              {needsUpgrade && (
+                <Link
+                  href="/pricing"
+                  className="mt-2 inline-block font-mono text-xs uppercase tracking-[0.18em] underline underline-offset-4 hover:text-ink"
+                >
+                  See subscription →
+                </Link>
+              )}
+            </div>
           )}
 
           <div className="mt-10 animate-rise" style={{ animationDelay: "300ms" }}>

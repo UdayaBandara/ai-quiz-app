@@ -35,6 +35,13 @@ export default function AuthWidget() {
   return (
     <div className="fixed right-4 top-4 z-50 flex items-center gap-3 border border-line bg-paper/80 px-3 py-1.5 backdrop-blur">
       <Link
+        href="/pricing"
+        className="font-mono text-[0.7rem] uppercase tracking-[0.18em] text-ink-soft transition-colors hover:text-mark"
+      >
+        Plan
+      </Link>
+      <span aria-hidden className="h-3 w-px bg-line" />
+      <Link
         href="/history"
         className="font-mono text-[0.7rem] uppercase tracking-[0.18em] text-ink-soft transition-colors hover:text-mark"
       >

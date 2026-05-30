@@ -3,8 +3,13 @@ import mongoose, { Schema, model, models } from "mongoose";
 /**
  * A signed-in user, upserted from their Google profile on sign-in.
  *
- * The `subscriptionStatus` / `trialUsed` fields are added now (unused in
- * Phase 3) so Phase 4's PayHere gating doesn't require a migration.
+ * Phase 4 (PayHere) gating fields:
+ * - `freeQuizzesUsed`  — count of quizzes generated on the free trial. The
+ *   trial allows FREE_QUIZ_LIMIT generations (see lib/access.ts).
+ * - `subscriptionStatus` — "active" lets the user generate without limit.
+ * - `payhereOrderId` / `payhereSubscriptionId` — link a user to their PayHere
+ *   checkout + recurring subscription so the notify webhook can find them.
+ * - `subscriptionRenewsAt` — informational; last known next-renewal date.
  */
 const userSchema = new Schema(
   {
@@ -17,6 +22,10 @@ const userSchema = new Schema(
       default: "none",
     },
     trialUsed: { type: Boolean, default: false },
+    freeQuizzesUsed: { type: Number, default: 0 },
+    payhereOrderId: { type: String, index: true },
+    payhereSubscriptionId: { type: String, index: true },
+    subscriptionRenewsAt: { type: Date },
   },
   { timestamps: true },
 );
