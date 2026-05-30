@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DIFFICULTIES,
   MAX_QUESTIONS,
@@ -10,75 +10,144 @@ import {
 } from "@/lib/quiz-schema";
 
 /**
- * Phase 1 UI: a single client component that walks through three stages —
- * "setup" (pick subject/count/difficulty) -> "quiz" (one question at a time)
- * -> "results" (score + per-question review). Intentionally minimal styling;
- * polish lands in Phase 2.
+ * Phase 2 UI — "Graded in Red Ink", an examination-paper aesthetic.
+ *
+ * Same three-stage state machine as Phase 1 (setup -> quiz -> results), now with
+ * a distinctive design, keyboard control, a loading sequence, inline errors, and
+ * accessible semantics (radiogroup options, aria-live regions, focus rings,
+ * reduced-motion support).
  */
 
 type Stage = "setup" | "quiz" | "results";
 
+const OPTION_LETTERS = ["A", "B", "C", "D"] as const;
+
+const LOADING_LINES = [
+  "Briefing the examiner…",
+  "Drafting the questions…",
+  "Weighing the options…",
+  "Sealing the answer key…",
+];
+
+const PRESETS = [5, 10, 15, 20];
+
+function gradeFor(pct: number): { letter: string; remark: string } {
+  if (pct >= 90) return { letter: "A", remark: "Distinction" };
+  if (pct >= 75) return { letter: "B", remark: "Merit" };
+  if (pct >= 60) return { letter: "C", remark: "Pass" };
+  if (pct >= 40) return { letter: "D", remark: "Borderline" };
+  return { letter: "F", remark: "See me" };
+}
+
 export default function Home() {
   const [stage, setStage] = useState<Stage>("setup");
 
-  // setup form state
+  // setup
   const [subject, setSubject] = useState("");
   const [count, setCount] = useState(5);
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
   const [loading, setLoading] = useState(false);
+  const [loadingLine, setLoadingLine] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  // quiz state
+  // quiz
   const [quiz, setQuiz] = useState<Quiz | null>(null);
   const [current, setCurrent] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
 
-  async function handleGenerate(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!subject.trim()) {
-      setError("Please enter a subject.");
+  // cycle the loading lines for a touch of life
+  useEffect(() => {
+    if (!loading) {
+      setLoadingLine(0);
       return;
     }
-    setLoading(true);
-    try {
-      const res = await fetch("/api/generate-quiz", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subject: subject.trim(), count, difficulty }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error ?? "Failed to generate quiz.");
+    const id = setInterval(
+      () => setLoadingLine((n) => (n + 1) % LOADING_LINES.length),
+      1500,
+    );
+    return () => clearInterval(id);
+  }, [loading]);
+
+  const handleGenerate = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      setError(null);
+      if (!subject.trim()) {
+        setError("Name a subject for your exam first.");
+        return;
       }
-      const generated = data.quiz as Quiz;
-      setQuiz(generated);
-      setAnswers(new Array(generated.questions.length).fill(null));
-      setCurrent(0);
-      setStage("quiz");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
-    } finally {
-      setLoading(false);
-    }
-  }
+      setLoading(true);
+      try {
+        const res = await fetch("/api/generate-quiz", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subject: subject.trim(), count, difficulty }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error ?? "Failed to set the paper.");
+        const generated = data.quiz as Quiz;
+        setQuiz(generated);
+        setAnswers(new Array(generated.questions.length).fill(null));
+        setCurrent(0);
+        setStage("quiz");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Something went wrong.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [subject, count, difficulty],
+  );
 
-  function selectOption(optionIndex: number) {
-    setAnswers((prev) => {
-      const next = [...prev];
-      next[current] = optionIndex;
-      return next;
-    });
-  }
+  const selectOption = useCallback(
+    (optionIndex: number) => {
+      setAnswers((prev) => {
+        const next = [...prev];
+        next[current] = optionIndex;
+        return next;
+      });
+    },
+    [current],
+  );
 
-  function goNext() {
+  const goNext = useCallback(() => {
     if (!quiz) return;
-    if (current < quiz.questions.length - 1) {
-      setCurrent((c) => c + 1);
-    } else {
-      setStage("results");
+    if (answers[current] === null) return;
+    if (current < quiz.questions.length - 1) setCurrent((c) => c + 1);
+    else setStage("results");
+  }, [quiz, answers, current]);
+
+  const goPrev = useCallback(() => {
+    setCurrent((c) => Math.max(0, c - 1));
+  }, []);
+
+  // keyboard control during the quiz
+  useEffect(() => {
+    if (stage !== "quiz" || !quiz) return;
+    function onKey(e: KeyboardEvent) {
+      const optionCount = quiz!.questions[current].options.length;
+      const key = e.key.toLowerCase();
+      const letterIdx = OPTION_LETTERS.findIndex(
+        (l) => l.toLowerCase() === key,
+      );
+      const numIdx = Number(e.key) - 1;
+      if (letterIdx >= 0 && letterIdx < optionCount) {
+        e.preventDefault();
+        selectOption(letterIdx);
+      } else if (numIdx >= 0 && numIdx < optionCount) {
+        e.preventDefault();
+        selectOption(numIdx);
+      } else if (e.key === "Enter" || e.key === "ArrowRight") {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        goPrev();
+      }
     }
-  }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stage, quiz, current, selectOption, goNext, goPrev]);
 
   function restart() {
     setStage("setup");
@@ -88,184 +157,335 @@ export default function Home() {
     setError(null);
   }
 
-  // ---- SETUP ----
+  /* ----------------------------- SETUP ----------------------------- */
   if (stage === "setup") {
     return (
-      <main className="mx-auto flex min-h-screen w-full max-w-xl flex-col justify-center gap-6 p-6">
-        <header>
-          <h1 className="text-3xl font-bold">AI Quiz Generator</h1>
-          <p className="text-zinc-600 dark:text-zinc-400">
-            Enter a subject and Claude will build a quiz for you.
-          </p>
-        </header>
+      <main className="relative mx-auto flex min-h-screen w-full max-w-2xl flex-col justify-center px-6 py-16">
+        <Masthead />
 
-        <form onSubmit={handleGenerate} className="flex flex-col gap-4">
-          <label className="flex flex-col gap-1">
-            <span className="font-medium">Subject</span>
+        <form onSubmit={handleGenerate} className="mt-10">
+          <div className="animate-rise" style={{ animationDelay: "60ms" }}>
+            <h1 className="font-display text-[clamp(2.5rem,7vw,4.25rem)] font-light leading-[0.98] tracking-tight">
+              Set yourself an exam
+              <br />
+              on{" "}
+              <span className="italic text-mark">anything.</span>
+            </h1>
+          </div>
+
+          <div
+            className="mt-10 animate-rise"
+            style={{ animationDelay: "140ms" }}
+          >
+            <label
+              htmlFor="subject"
+              className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft"
+            >
+              Subject of examination
+            </label>
             <input
+              id="subject"
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="e.g. Photosynthesis, World War II, React hooks"
-              className="rounded border border-zinc-300 px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900"
+              placeholder="Photosynthesis, the French Revolution, React hooks…"
               autoFocus
+              className="mt-2 w-full border-b-2 border-ink bg-transparent pb-2 font-serif text-2xl italic text-ink placeholder:text-ink-soft/50 focus:border-mark focus:outline-none"
             />
-          </label>
+          </div>
 
-          <label className="flex flex-col gap-1">
-            <span className="font-medium">Number of questions: {count}</span>
-            <input
-              type="range"
-              min={MIN_QUESTIONS}
-              max={MAX_QUESTIONS}
-              value={count}
-              onChange={(e) => setCount(Number(e.target.value))}
-            />
-          </label>
+          <div
+            className="mt-10 grid animate-rise gap-8 sm:grid-cols-2"
+            style={{ animationDelay: "220ms" }}
+          >
+            {/* number of questions */}
+            <fieldset>
+              <legend className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
+                Questions
+              </legend>
+              <div className="mt-3 flex items-center gap-4">
+                <Stepper value={count} onChange={setCount} />
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setCount(p)}
+                    className={`font-mono text-xs px-2.5 py-1 border transition-colors ${
+                      count === p
+                        ? "border-ink bg-ink text-paper"
+                        : "border-line text-ink-soft hover:border-ink"
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
 
-          <fieldset className="flex flex-col gap-1">
-            <legend className="font-medium">Difficulty</legend>
-            <div className="flex gap-2">
-              {DIFFICULTIES.map((d) => (
-                <button
-                  type="button"
-                  key={d}
-                  onClick={() => setDifficulty(d)}
-                  className={`flex-1 rounded border px-3 py-2 capitalize ${
-                    difficulty === d
-                      ? "border-blue-600 bg-blue-600 text-white"
-                      : "border-zinc-300 dark:border-zinc-700"
-                  }`}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
-          </fieldset>
+            {/* difficulty */}
+            <fieldset>
+              <legend className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
+                Difficulty
+              </legend>
+              <div
+                role="radiogroup"
+                aria-label="Difficulty"
+                className="mt-3 flex flex-col gap-1.5"
+              >
+                {DIFFICULTIES.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    role="radio"
+                    aria-checked={difficulty === d}
+                    onClick={() => setDifficulty(d)}
+                    className={`group flex items-center gap-3 border px-3 py-2 text-left transition-colors ${
+                      difficulty === d
+                        ? "border-mark bg-mark/5"
+                        : "border-line hover:border-ink"
+                    }`}
+                  >
+                    <span
+                      aria-hidden
+                      className={`h-2.5 w-2.5 rounded-full border transition-colors ${
+                        difficulty === d
+                          ? "border-mark bg-mark"
+                          : "border-ink-soft"
+                      }`}
+                    />
+                    <span className="font-sans text-sm capitalize">{d}</span>
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          </div>
 
           {error && (
-            <p className="rounded bg-red-100 px-3 py-2 text-red-800 dark:bg-red-950 dark:text-red-200">
+            <p
+              role="alert"
+              className="mt-8 animate-rise border-l-2 border-mark bg-wrong-soft px-4 py-3 font-sans text-sm text-mark-deep"
+            >
               {error}
             </p>
           )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="rounded bg-blue-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
+          <div
+            className="mt-10 animate-rise"
+            style={{ animationDelay: "300ms" }}
           >
-            {loading ? "Generating quiz…" : "Generate Quiz"}
-          </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="group inline-flex items-center gap-3 bg-ink px-7 py-4 font-mono text-sm uppercase tracking-[0.18em] text-paper transition-colors hover:bg-mark disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {loading ? "Setting the paper" : "Set the paper"}
+              <span className="transition-transform group-hover:translate-x-1">
+                →
+              </span>
+            </button>
+          </div>
         </form>
+
+        {loading && <LoadingOverlay line={LOADING_LINES[loadingLine]} />}
       </main>
     );
   }
 
-  // ---- QUIZ ----
+  /* ------------------------------ QUIZ ------------------------------ */
   if (stage === "quiz" && quiz) {
     const q = quiz.questions[current];
     const selected = answers[current];
     const isLast = current === quiz.questions.length - 1;
+    const pct = ((current + (selected !== null ? 1 : 0)) /
+      quiz.questions.length) *
+      100;
 
     return (
-      <main className="mx-auto flex min-h-screen w-full max-w-xl flex-col justify-center gap-6 p-6">
-        <div>
-          <p className="text-sm text-zinc-500">
-            Question {current + 1} of {quiz.questions.length}
-          </p>
-          <div className="mt-1 h-2 w-full overflow-hidden rounded bg-zinc-200 dark:bg-zinc-800">
-            <div
-              className="h-full bg-blue-600 transition-all"
-              style={{
-                width: `${((current + 1) / quiz.questions.length) * 100}%`,
-              }}
-            />
+      <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col px-6 py-10">
+        {/* progress header */}
+        <div className="flex items-baseline justify-between font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
+          <span className="text-ink">
+            Q{String(current + 1).padStart(2, "0")}{" "}
+            <span className="text-ink-soft">/ {quiz.questions.length}</span>
+          </span>
+          <span className="truncate pl-4 text-right">
+            {quiz.subject} · {quiz.difficulty}
+          </span>
+        </div>
+        <div className="mt-2 h-px w-full bg-line">
+          <div
+            className="h-px bg-mark transition-all duration-500 ease-out"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+
+        {/* question */}
+        <div
+          key={current}
+          className="ruled mt-12 flex-1 animate-rise"
+        >
+          <h2 className="font-display text-[clamp(1.6rem,4.5vw,2.5rem)] font-light leading-tight">
+            {q.prompt}
+          </h2>
+
+          <div
+            role="radiogroup"
+            aria-label={`Question ${current + 1}`}
+            className="mt-8 flex flex-col gap-2.5"
+          >
+            {q.options.map((opt, i) => {
+              const chosen = selected === i;
+              return (
+                <button
+                  key={i}
+                  role="radio"
+                  aria-checked={chosen}
+                  onClick={() => selectOption(i)}
+                  className={`group flex items-start gap-4 border px-4 py-3.5 text-left transition-all ${
+                    chosen
+                      ? "border-ink bg-ink text-paper"
+                      : "border-line bg-paper/40 hover:border-ink hover:bg-panel"
+                  }`}
+                >
+                  <span
+                    aria-hidden
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center border font-mono text-sm transition-colors ${
+                      chosen
+                        ? "border-paper/40 bg-mark text-paper"
+                        : "border-line text-ink-soft group-hover:border-ink group-hover:text-ink"
+                    }`}
+                  >
+                    {OPTION_LETTERS[i]}
+                  </span>
+                  <span className="pt-0.5 font-sans text-base leading-snug">
+                    {opt}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <h2 className="text-xl font-semibold">{q.prompt}</h2>
+        {/* footer */}
+        <div className="mt-10 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={goPrev}
+            disabled={current === 0}
+            className="font-mono text-xs uppercase tracking-[0.18em] text-ink-soft transition-colors hover:text-ink disabled:invisible"
+          >
+            ← Back
+          </button>
 
-        <div className="flex flex-col gap-2">
-          {q.options.map((opt, i) => (
-            <button
-              key={i}
-              onClick={() => selectOption(i)}
-              className={`rounded border px-4 py-3 text-left ${
-                selected === i
-                  ? "border-blue-600 bg-blue-50 dark:bg-blue-950"
-                  : "border-zinc-300 dark:border-zinc-700"
-              }`}
-            >
-              {opt}
-            </button>
-          ))}
+          <span className="hidden font-mono text-[0.7rem] uppercase tracking-[0.15em] text-ink-soft sm:block">
+            Press 1–4 to answer · Enter to continue
+          </span>
+
+          <button
+            type="button"
+            onClick={goNext}
+            disabled={selected === null}
+            className="inline-flex items-center gap-3 bg-ink px-6 py-3.5 font-mono text-sm uppercase tracking-[0.18em] text-paper transition-colors hover:bg-mark disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isLast ? "Hand in" : "Next"}
+            <span aria-hidden>→</span>
+          </button>
         </div>
-
-        <button
-          onClick={goNext}
-          disabled={selected === null}
-          className="rounded bg-blue-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
-        >
-          {isLast ? "Finish" : "Next"}
-        </button>
       </main>
     );
   }
 
-  // ---- RESULTS ----
+  /* ----------------------------- RESULTS ---------------------------- */
   if (stage === "results" && quiz) {
     const score = quiz.questions.reduce(
       (acc, q, i) => acc + (answers[i] === q.correctIndex ? 1 : 0),
       0,
     );
+    const total = quiz.questions.length;
+    const pct = Math.round((score / total) * 100);
+    const grade = gradeFor(pct);
 
     return (
-      <main className="mx-auto flex min-h-screen w-full max-w-xl flex-col gap-6 p-6 py-12">
-        <header className="text-center">
-          <h1 className="text-3xl font-bold">
-            You scored {score} / {quiz.questions.length}
-          </h1>
-          <p className="text-zinc-600 dark:text-zinc-400">
-            {quiz.subject} · {quiz.difficulty}
+      <main className="mx-auto w-full max-w-2xl px-6 py-16">
+        {/* scoreboard */}
+        <header className="animate-rise">
+          <p className="font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
+            Result · {quiz.subject} · {quiz.difficulty}
           </p>
+          <div className="mt-4 flex items-end justify-between gap-6">
+            <div>
+              <div className="font-display text-[clamp(4rem,16vw,8rem)] font-light leading-[0.8]">
+                {score}
+                <span className="text-ink-soft">/{total}</span>
+              </div>
+              <p className="mt-3 font-serif text-lg italic text-ink-soft">
+                {pct}% — {grade.remark.toLowerCase()}.
+              </p>
+            </div>
+            <Stamp letter={grade.letter} remark={grade.remark} />
+          </div>
         </header>
 
-        <ol className="flex flex-col gap-5">
+        <hr className="my-10 border-line" />
+
+        {/* marked script */}
+        <ol className="flex flex-col gap-10">
           {quiz.questions.map((q, i) => {
             const userAnswer = answers[i];
             const correct = userAnswer === q.correctIndex;
             return (
               <li
                 key={q.id}
-                className="rounded border border-zinc-300 p-4 dark:border-zinc-700"
+                className="animate-rise"
+                style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
               >
-                <p className="font-semibold">
-                  {i + 1}. {q.prompt}
-                </p>
-                <ul className="mt-2 flex flex-col gap-1">
+                <div className="flex items-start gap-3">
+                  <Mark correct={correct} />
+                  <h3 className="font-display text-xl font-light leading-snug">
+                    <span className="font-mono text-sm text-ink-soft">
+                      {String(i + 1).padStart(2, "0")}.
+                    </span>{" "}
+                    {q.prompt}
+                  </h3>
+                </div>
+
+                <ul className="mt-3 flex flex-col gap-1 pl-9">
                   {q.options.map((opt, oi) => {
                     const isCorrect = oi === q.correctIndex;
                     const isChosen = oi === userAnswer;
                     return (
                       <li
                         key={oi}
-                        className={`rounded px-2 py-1 text-sm ${
+                        className={`flex items-center gap-3 px-3 py-1.5 text-sm ${
                           isCorrect
-                            ? "bg-green-100 text-green-900 dark:bg-green-950 dark:text-green-100"
+                            ? "bg-correct-soft text-correct"
                             : isChosen
-                              ? "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-100"
-                              : ""
+                              ? "bg-wrong-soft text-mark-deep line-through decoration-mark/60"
+                              : "text-ink-soft"
                         }`}
                       >
-                        {opt}
-                        {isCorrect && " ✓"}
-                        {isChosen && !isCorrect && " ✗ (your answer)"}
+                        <span className="font-mono text-xs">
+                          {OPTION_LETTERS[oi]}
+                        </span>
+                        <span className="font-sans">{opt}</span>
+                        {isCorrect && (
+                          <span className="ml-auto font-mono text-xs uppercase tracking-wide">
+                            correct
+                          </span>
+                        )}
+                        {isChosen && !isCorrect && (
+                          <span className="ml-auto font-mono text-xs uppercase tracking-wide">
+                            your answer
+                          </span>
+                        )}
                       </li>
                     );
                   })}
                 </ul>
-                <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
-                  {correct ? "Correct. " : "Incorrect. "}
+
+                <p className="mt-3 pl-9 font-serif text-[0.95rem] italic leading-relaxed text-ink-soft">
                   {q.explanation}
                 </p>
               </li>
@@ -273,15 +493,123 @@ export default function Home() {
           })}
         </ol>
 
+        <hr className="my-10 border-line" />
+
         <button
+          type="button"
           onClick={restart}
-          className="rounded bg-blue-600 px-4 py-3 font-semibold text-white"
+          className="group inline-flex items-center gap-3 bg-ink px-7 py-4 font-mono text-sm uppercase tracking-[0.18em] text-paper transition-colors hover:bg-mark"
         >
-          Make another quiz
+          Sit another paper
+          <span className="transition-transform group-hover:translate-x-1">
+            →
+          </span>
         </button>
       </main>
     );
   }
 
   return null;
+}
+
+/* ---------------------------- components ---------------------------- */
+
+function Masthead() {
+  return (
+    <div className="flex items-center justify-between border-b border-line pb-3 font-mono text-xs uppercase tracking-[0.25em] text-ink-soft animate-rise">
+      <span className="text-ink">
+        The&nbsp;<span className="text-mark">Examiner</span>
+      </span>
+      <span>No. {new Date().getFullYear()}</span>
+    </div>
+  );
+}
+
+function Stepper({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (n: number) => void;
+}) {
+  const clamp = (n: number) =>
+    Math.min(MAX_QUESTIONS, Math.max(MIN_QUESTIONS, n));
+  return (
+    <div className="flex items-center gap-4">
+      <button
+        type="button"
+        aria-label="Fewer questions"
+        onClick={() => onChange(clamp(value - 1))}
+        disabled={value <= MIN_QUESTIONS}
+        className="flex h-9 w-9 items-center justify-center border border-line font-mono text-lg transition-colors hover:border-ink disabled:opacity-30"
+      >
+        −
+      </button>
+      <span
+        aria-live="polite"
+        className="w-12 text-center font-display text-4xl font-light tabular-nums"
+      >
+        {value}
+      </span>
+      <button
+        type="button"
+        aria-label="More questions"
+        onClick={() => onChange(clamp(value + 1))}
+        disabled={value >= MAX_QUESTIONS}
+        className="flex h-9 w-9 items-center justify-center border border-line font-mono text-lg transition-colors hover:border-ink disabled:opacity-30"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+function Stamp({ letter, remark }: { letter: string; remark: string }) {
+  return (
+    <div
+      aria-hidden
+      className="shrink-0 -rotate-6 select-none border-[3px] border-mark px-4 py-2 text-center text-mark"
+      style={{ boxShadow: "0 0 0 1px var(--color-mark) inset" }}
+    >
+      <div className="font-display text-4xl font-semibold leading-none">
+        {letter}
+      </div>
+      <div className="mt-1 font-mono text-[0.6rem] uppercase tracking-[0.2em]">
+        {remark}
+      </div>
+    </div>
+  );
+}
+
+function Mark({ correct }: { correct: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={`mt-1 font-display text-2xl leading-none ${
+        correct ? "text-correct" : "text-mark"
+      }`}
+    >
+      {correct ? "✓" : "✗"}
+    </span>
+  );
+}
+
+function LoadingOverlay({ line }: { line: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-paper/85 backdrop-blur-[1px]"
+    >
+      <div className="w-full max-w-xs px-6 text-center">
+        <div className="mx-auto h-px w-40 overflow-hidden bg-line">
+          <div className="loading-bar h-px w-full bg-mark" />
+        </div>
+        <p className="mt-6 font-serif text-xl italic">{line}</p>
+        <p className="mt-2 font-mono text-xs uppercase tracking-[0.2em] text-ink-soft">
+          Claude is writing your paper
+        </p>
+      </div>
+    </div>
+  );
 }

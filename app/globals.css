@@ -1,26 +1,110 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/*
+ * "Graded in Red Ink" — an examination-paper aesthetic.
+ * Warm paper, near-black ink, a confident vermilion marking accent, and a
+ * botanical green for correct answers. Display serif (Fraunces) for headlines,
+ * grotesque (Hanken) for UI, italic Newsreader for examiner's notes, mono for
+ * exam metadata.
+ */
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  /* fonts — variables are injected by next/font in layout.tsx */
+  --font-display: var(--font-fraunces);
+  --font-sans: var(--font-hanken);
+  --font-serif: var(--font-newsreader);
   --font-mono: var(--font-geist-mono);
+
+  /* paper + ink */
+  --color-paper: #f2ebdd;
+  --color-panel: #ece3d1;
+  --color-ink: #211c16;
+  --color-ink-soft: #6a5f4f;
+  --color-line: #d6c9af;
+  --color-line-soft: #e3d8c1;
+
+  /* marking pens */
+  --color-mark: #d2452a;
+  --color-mark-deep: #ad3115;
+  --color-correct: #3c7344;
+  --color-correct-soft: #e4ecd7;
+  --color-wrong-soft: #f4ddd3;
+
+  --animate-rise: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root {
+  color-scheme: light;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01", "cv05";
+}
+
+/* faint paper grain laid over everything */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.5;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+}
+
+/* accessible focus ring on the ink */
+*:focus-visible {
+  outline: 2px solid var(--color-mark);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* ruled-paper texture for the exam card */
+.ruled {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0 33px,
+    var(--color-line-soft) 33px 34px
+  );
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes inkpulse {
+  0%, 100% { transform: scaleX(0.2); opacity: 0.4; }
+  50% { transform: scaleX(1); opacity: 1; }
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
+}
+
+.loading-bar {
+  transform-origin: left;
+  animation: inkpulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

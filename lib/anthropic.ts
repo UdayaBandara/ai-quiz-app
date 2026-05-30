@@ -118,6 +118,17 @@ export async function generateQuiz({
 }
 
 function toQuizGenerationError(err: unknown): QuizGenerationError {
+  // Surface the real cause in server logs — the messages below are deliberately
+  // vague for end users, so without this a 400/402 (e.g. "credit balance too
+  // low") would be invisible to whoever is running the app.
+  if (err instanceof Anthropic.APIError) {
+    console.error(
+      `[generateQuiz] Anthropic API error ${err.status}: ${err.message}`,
+    );
+  } else {
+    console.error("[generateQuiz] Unexpected error:", err);
+  }
+
   if (err instanceof Anthropic.AuthenticationError) {
     return new QuizGenerationError(
       "The quiz service is misconfigured (invalid API key).",
